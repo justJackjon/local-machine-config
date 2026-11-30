@@ -1,0 +1,65 @@
+---
+# Installs a list of Scoop apps and updates the outdated ones, the same way install_base_packages does for its
+# own list: each app goes through install_scoop_package.yml, then apps are updated only when their (age-gated)
+# bucket offers a newer version than the one installed, never an older one (see the NOTEs in
+# install_base_packages/tasks/windows.yml). Buckets are added and reset to the supply-chain cutoff by
+# install_base_packages, which runs first.
+#
+# Inputs:
+#   scoop_packages - list of {name, executable_name (optional), skip_which_check (optional)}
+#
+# Sets: install_scoop_packages_scoop_executable_path (Scoop's shim, POSIX path).
+- name: Get Windows home directory in POSIX format
+  ansible.builtin.command:
+    cmd: cygpath -u "{{ ansible_facts['env']['USERPROFILE'] }}"
+  register: install_scoop_packages_win_home_raw
+  changed_when: false
+
+- name: Set Scoop path facts
+  ansible.builtin.set_fact:
+    install_scoop_packages_scoop_root: "{{ install_scoop_packages_win_home_raw.stdout | trim }}/scoop"
+    install_scoop_packages_scoop_executable_path: "{{ install_scoop_packages_win_home_raw.stdout | trim }}/scoop/shims/scoop.cmd"
+
+- name: Process Scoop packages
+  ansible.builtin.include_tasks: install_scoop_package.yml
+  vars:
+    install_base_packages_scoop_executable_path: "{{ install_scoop_packages_scoop_executable_path }}"
+  loop: "{{ scoop_packages }}"
+  loop_control:
+    loop_var: scoop_package
+
+- name: Get installed and available Scoop package versions
+  ansible.builtin.command:
+    argv: >-
+      {{ ['python3', playbook_dir ~ '/../roles/install_base_packages/files/scoop_versions.py',
+          install_scoop_packages_scoop_root]
+         + (scoop_packages | map(attribute='name') | list) }}
+  register: install_scoop_packages_versions
+  changed_when: false
+
+- name: Set outdated Scoop packages fact
+  ansible.builtin.set_fact:
+    install_scoop_packages_outdated: >-
+      {{ install_scoop_packages_versions.stdout | from_json | selectattr('outdated') | map(attribute='name') | list }}
+
+# NOTE: Scoop refuses to update an app that is running. That is reported as a warning rather than failing the
+#       run; the update happens on a later run.
+- name: Update outdated Scoop packages
+  when: install_scoop_packages_outdated | length > 0
+  ansible.builtin.command:
+    argv: "{{ [install_scoop_packages_scoop_executable_path, 'update'] + install_scoop_packages_outdated }}"
+  register: install_scoop_packages_update
+  changed_when: "'Updating ' in install_scoop_packages_update.stdout"
+  failed_when: false
+  environment:
+    HOME: "{{ ansible_facts['env']['USERPROFILE'] }}"
+    USERPROFILE: "{{ ansible_facts['env']['USERPROFILE'] }}"
+
+- name: Warn about Scoop packages that could not be updated
+  when:
+    - install_scoop_packages_update is not skipped
+    - install_scoop_packages_update.rc != 0 or 'ERROR' in install_scoop_packages_update.stdout
+  ansible.builtin.debug:
+    msg:
+      - "Some Scoop packages could not be updated (close any running copies and re-run):"
+      - "{{ install_scoop_packages_update.stdout_lines | select('search', 'ERROR|running') | list }}"

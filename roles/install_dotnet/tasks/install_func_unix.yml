@@ -1,0 +1,127 @@
+---
+# NOTE: Azure Functions Core Tools (`func`) is installed from its GitHub release zip into a versioned directory
+#       under install_dotnet_func_root, with a `current` symlink that ~/.bashrc puts on PATH. Not from npm
+#       (`azure-functions-core-tools`, whose install script downloads the same zip without a checksum) or
+#       Microsoft's apt/Homebrew packages (no release-age gate). .NET Aspire's AddAzureFunctionsProject runs
+#       `func` from PATH, so it must be on the machine that runs the AppHost.
+- name: Find the newest Azure Functions Core Tools release older than the supply-chain cutoff
+  ansible.builtin.include_tasks: ../../../common/tasks/resolve_github_release.yml
+  vars:
+    resolve_github_release_repo: Azure/azure-functions-core-tools
+    resolve_github_release_tag_regex: "{{ install_dotnet_func_tag_regex }}"
+
+- name: Set Azure Functions Core Tools release facts
+  ansible.builtin.set_fact:
+    install_dotnet_func_version: "{{ resolved_github_release.tag_name }}"
+    install_dotnet_func_asset: >-
+      {{ resolved_github_release.assets
+         | selectattr('name', 'eq', 'Azure.Functions.Cli.' ~ install_dotnet_rid ~ '.' ~ resolved_github_release.tag_name ~ '.zip')
+         | first | default({}) }}
+
+- name: Fail if the Azure Functions Core Tools release has no checksummed asset for this platform
+  ansible.builtin.assert:
+    that:
+      - install_dotnet_func_asset.browser_download_url is defined
+      - install_dotnet_func_asset.digest is string
+    fail_msg: >-
+      Azure Functions Core Tools {{ install_dotnet_func_version }} has no checksummed
+      Azure.Functions.Cli.{{ install_dotnet_rid }} zip.
+    quiet: true
+
+- name: Check the current Azure Functions Core Tools version
+  ansible.builtin.stat:
+    path: "{{ install_dotnet_func_root }}/current"
+  register: install_dotnet_func_current
+
+# NOTE: Never downgrade: if `current` already points at a newer version (e.g. one installed with the cooldown
+#       overridden), keep it.
+- name: Choose the Azure Functions Core Tools version to use
+  ansible.builtin.set_fact:
+    install_dotnet_func_target: >-
+      {{ install_dotnet_func_current.stat.lnk_source | basename
+         if (install_dotnet_func_current.stat.islnk | default(false)
+             and (install_dotnet_func_current.stat.lnk_source | basename) is version(install_dotnet_func_version, '>', strict=false))
+         else install_dotnet_func_version }}
+
+- name: Check for installed Azure Functions Core Tools {{ install_dotnet_func_target }}
+  ansible.builtin.stat:
+    path: "{{ install_dotnet_func_root }}/{{ install_dotnet_func_target }}/func"
+  register: install_dotnet_func_stat
+
+- name: Install Azure Functions Core Tools {{ install_dotnet_func_version }}
+  when: not install_dotnet_func_stat.stat.exists
+  vars:
+    install_dotnet_func_archive: "/tmp/azure-functions-core-tools-{{ install_dotnet_func_version }}-{{ ansible_facts.user_id }}.zip"
+    install_dotnet_func_dir: "{{ install_dotnet_func_root }}/{{ install_dotnet_func_version }}"
+  block:
+    - name: Download Azure Functions Core Tools {{ install_dotnet_func_version }}
+      ansible.builtin.get_url:
+        url: "{{ install_dotnet_func_asset.browser_download_url }}"
+        dest: "{{ install_dotnet_func_archive }}"
+        checksum: "{{ install_dotnet_func_asset.digest }}"
+        mode: "0644"
+
+    - name: Create the directory for Azure Functions Core Tools {{ install_dotnet_func_version }}
+      ansible.builtin.file:
+        path: "{{ install_dotnet_func_dir }}"
+        state: directory
+        mode: "0755"
+
+    - name: Extract Azure Functions Core Tools {{ install_dotnet_func_version }}
+      ansible.builtin.unarchive:
+        src: "{{ install_dotnet_func_archive }}"
+        dest: "{{ install_dotnet_func_dir }}"
+        remote_src: true
+
+    # NOTE: The release zip doesn't keep Unix file modes, so its native executables must be marked executable:
+    #       `func` at the top, plus `func` and `gozip` (which `func azure functionapp publish` packages apps with)
+    #       in the in-process model folders (in-proc6, in-proc8). Verified in WSL2 with 4.16.1 (linux-x64).
+    - name: Find the Azure Functions Core Tools executables
+      ansible.builtin.find:
+        paths: "{{ install_dotnet_func_dir }}"
+        patterns: [func, gozip]
+        recurse: true
+      register: install_dotnet_func_executables
+
+    - name: Mark the Azure Functions Core Tools executables as executable
+      ansible.builtin.file:
+        path: "{{ item }}"
+        mode: "0755"
+      loop: "{{ install_dotnet_func_executables.files | map(attribute='path') | list }}"
+
+  always:
+    - name: Remove the Azure Functions Core Tools download
+      ansible.builtin.file:
+        path: "{{ install_dotnet_func_archive }}"
+        state: absent
+
+- name: Point Azure Functions Core Tools' current version at {{ install_dotnet_func_target }}
+  ansible.builtin.file:
+    src: "{{ install_dotnet_func_root }}/{{ install_dotnet_func_target }}"
+    dest: "{{ install_dotnet_func_root }}/current"
+    state: link
+
+- name: Find older Azure Functions Core Tools versions
+  ansible.builtin.find:
+    paths: "{{ install_dotnet_func_root }}"
+    file_type: directory
+    use_regex: true
+    patterns: '^[0-9]+(\.[0-9]+)+$'
+  register: install_dotnet_func_installed
+
+- name: Remove older Azure Functions Core Tools versions
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop: >-
+    {{ install_dotnet_func_installed.files | map(attribute='path')
+       | reject('eq', install_dotnet_func_root ~ '/' ~ install_dotnet_func_target) | list }}
+
+- name: Verify Azure Functions Core Tools runs
+  ansible.builtin.command:
+    argv: ["{{ install_dotnet_func_root }}/current/func", --version]
+  environment:
+    DOTNET_ROOT: "{{ install_dotnet_root }}"
+    FUNCTIONS_CORE_TOOLS_TELEMETRY_OPTOUT: "1"
+  register: install_dotnet_func_verify
+  changed_when: false

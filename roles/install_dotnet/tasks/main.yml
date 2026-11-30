@@ -1,0 +1,8 @@
+---
+- name: Install the .NET SDK and Azure Functions Core Tools on Linux and macOS
+  ansible.builtin.include_tasks: unix.yml
+  when: is_debian_family or is_mac
+
+- name: Install the .NET SDK and Azure Functions Core Tools on Windows
+  ansible.builtin.include_tasks: windows.yml
+  when: is_windows

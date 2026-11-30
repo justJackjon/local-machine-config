@@ -1,0 +1,195 @@
+---
+# NOTE: The .NET SDK is installed per-user into install_dotnet_root (~/.dotnet) from Microsoft's release
+#       tarballs, on Linux and macOS alike, rather than from apt or Homebrew:
+#       - Several SDK channels can live side by side in one root (the layout `dotnet-install.sh` produces), which
+#         Ubuntu's own packages and Microsoft's apt feed handle badly, and Homebrew's `dotnet-sdk` cask can't do.
+#       - The releases are age-gated: Microsoft's release metadata (releases.json) dates each release and
+#         publishes a sha512 for every file, so no install script is downloaded from a branch.
+#       `dotnet-install.sh` is not used: it is only published from the main branch (dot.net/v1/dotnet-install.sh),
+#       and it does the same download-and-extract as the tasks below.
+- name: Install .NET runtime dependencies on Debian based systems
+  when: is_debian_family
+  become: true
+  ansible.builtin.apt:
+    name:
+      # NOTE: .NET needs ICU for globalization and fails to start without it. Its runtime package is versioned
+      #       (libicu72, libicu74, libicu76, ...); libicu-dev has the same name on every Debian/Ubuntu release
+      #       and depends on the current one.
+      - libicu-dev
+      # NOTE: Required by ansible.builtin.unarchive for the Azure Functions Core Tools zip below.
+      - unzip
+    state: present
+
+- name: Download .NET release metadata
+  ansible.builtin.uri:
+    url: "https://builds.dotnet.microsoft.com/dotnet/release-metadata/{{ item }}/releases.json"
+    return_content: true
+  loop: "{{ install_dotnet_channels }}"
+  register: install_dotnet_release_metadata
+
+# NOTE: Supply-chain cooldown. releases.json lists a channel's releases newest first, each with a
+#       `release-date` (YYYY-MM-DD, no time), so a release only counts once its date is before the cutoff's
+#       date. Previews and release candidates (versions with a `-` suffix) are skipped.
+- name: Select the newest .NET SDK release old enough to install for each channel
+  ansible.builtin.set_fact:
+    install_dotnet_sdks: >-
+      {{ install_dotnet_sdks | default([]) + [{
+           'channel': item.item,
+           'sdk': install_dotnet_release.sdk.version | default(''),
+           'runtime': install_dotnet_release.runtime.version | default(''),
+           'file': install_dotnet_release.sdk.files | default([])
+                   | selectattr('rid', 'eq', install_dotnet_rid)
+                   | selectattr('name', 'search', '\.tar\.gz$')
+                   | first | default({})
+         }] }}
+  vars:
+    install_dotnet_release: >-
+      {{ item.json.releases
+         | selectattr('sdk.version', 'defined')
+         | rejectattr('sdk.version', 'search', '-')
+         | selectattr('release-date', 'lt', supply_chain_release_cutoff[:10])
+         | first | default({}) }}
+  loop: "{{ install_dotnet_release_metadata.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+
+- name: Fail if a .NET channel has no SDK release old enough to install
+  ansible.builtin.assert:
+    that:
+      - item.sdk != ''
+      - item.file.url is defined
+      - item.file.hash is defined
+    fail_msg: >-
+      .NET {{ item.channel }} has no SDK release for {{ install_dotnet_rid }} that is at least
+      {{ supply_chain_min_release_age_days | default(7) }} days old. Pass -e supply_chain_min_release_age_days=0
+      to install the newest release anyway.
+    quiet: true
+  loop: "{{ install_dotnet_sdks }}"
+  loop_control:
+    label: "{{ item.channel }}"
+
+# NOTE: Installed oldest first. Each SDK tarball also carries the `dotnet` host executable, which the last one
+#       extracted overwrites, so the newest channel's host is the one left in place. The host picks the newest
+#       hostfxr in host/fxr either way, so an older host still runs newer SDKs.
+- name: Find the installed .NET SDKs
+  ansible.builtin.find:
+    paths: "{{ install_dotnet_root }}/sdk"
+    file_type: directory
+    use_regex: true
+    patterns: '^[0-9]+\.[0-9]+\.[0-9]+.*$'
+  register: install_dotnet_existing_sdks
+
+- name: Order the .NET SDKs oldest channel first
+  ansible.builtin.set_fact:
+    install_dotnet_sdks_ordered: >-
+      {{ install_dotnet_channels | community.general.version_sort
+         | map('extract', dict(install_dotnet_sdks | map(attribute='channel') | zip(install_dotnet_sdks)))
+         | list }}
+
+- name: Install each .NET SDK
+  ansible.builtin.include_tasks: install_sdk_unix.yml
+  loop: "{{ install_dotnet_sdks_ordered }}"
+  loop_control:
+    loop_var: install_dotnet_sdk
+    label: "{{ install_dotnet_sdk.sdk }}"
+
+- name: Remove older .NET SDKs and runtimes of the installed channels
+  when: install_dotnet_remove_old_versions | bool
+  block:
+    - name: Find installed .NET SDK, runtime and pack versions
+      ansible.builtin.find:
+        paths:
+          - "{{ install_dotnet_root }}/sdk"
+          - "{{ install_dotnet_root }}/host/fxr"
+          - "{{ install_dotnet_root }}/templates"
+          - "{{ install_dotnet_root }}/shared"
+          - "{{ install_dotnet_root }}/packs"
+        file_type: directory
+        recurse: true
+        depth: 2
+        use_regex: true
+        patterns: '^[0-9]+\.[0-9]+\.[0-9]+.*$'
+      register: install_dotnet_installed_versions
+
+    # NOTE: SDKs are versioned by feature band (10.0.1xx, 10.0.4xx), runtimes, hostfxr, packs and templates by
+    #       runtime version (10.0.15). A directory is removed only if it belongs to a listed channel and is older
+    #       than the version installed for it, so nothing newer (e.g. installed by hand) is ever removed. Only
+    #       version directories directly under sdk/, host/fxr/, templates/ or a shared/ or packs/ entry count,
+    #       not version-named folders inside an SDK.
+    - name: Select older .NET versions to remove
+      ansible.builtin.set_fact:
+        install_dotnet_old_version_paths: >-
+          {%- set old = [] -%}
+          {%- for f in install_dotnet_installed_versions.files -%}
+          {%-   set parent = f.path | dirname -%}
+          {%-   set is_sdk = parent == install_dotnet_root ~ '/sdk' -%}
+          {%-   set is_versioned = is_sdk
+                  or parent in [install_dotnet_root ~ '/host/fxr', install_dotnet_root ~ '/templates']
+                  or (parent | dirname) in [install_dotnet_root ~ '/shared', install_dotnet_root ~ '/packs'] -%}
+          {%-   if is_versioned -%}
+          {%-     for s in install_dotnet_sdks if (f.path | basename).startswith(s.channel ~ '.') -%}
+          {%-       if (f.path | basename) is version(s.sdk if is_sdk else s.runtime, '<', strict=false) -%}
+          {%-         set _ = old.append(f.path) -%}
+          {%-       endif -%}
+          {%-     endfor -%}
+          {%-   endif -%}
+          {%- endfor -%}
+          {{ old }}
+
+    - name: Remove older .NET versions
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop: "{{ install_dotnet_old_version_paths }}"
+
+- name: List the installed .NET SDKs
+  ansible.builtin.command:
+    argv: ["{{ install_dotnet_root }}/dotnet", --list-sdks]
+  environment:
+    DOTNET_ROOT: "{{ install_dotnet_root }}"
+    DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+    DOTNET_NOLOGO: "1"
+  register: install_dotnet_list_sdks
+  changed_when: false
+
+- name: Fail if a .NET SDK did not install correctly
+  ansible.builtin.assert:
+    that: >-
+      install_dotnet_list_sdks.stdout_lines | map('split', ' ') | map('first')
+      | select('match', (item.channel | regex_escape) ~ '\.')
+      | select('version', item.sdk, '>=', strict=false) | list | length > 0
+    fail_msg: >-
+      .NET SDK {{ item.sdk }} (or a newer {{ item.channel }} SDK) is not listed by `dotnet --list-sdks`. Delete
+      {{ install_dotnet_root }}/sdk/{{ item.sdk }} and re-run to reinstall it.
+    quiet: true
+  loop: "{{ install_dotnet_sdks }}"
+  loop_control:
+    label: "{{ item.sdk }}"
+
+- name: Install Azure Functions Core Tools
+  ansible.builtin.include_tasks: install_func_unix.yml
+
+- name: Install the Aspire CLI
+  ansible.builtin.include_tasks: install_aspire_cli.yml
+  vars:
+    install_dotnet_executable: "{{ install_dotnet_root }}/dotnet"
+    install_dotnet_tool_environment:
+      DOTNET_ROOT: "{{ install_dotnet_root }}"
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+      DOTNET_NOLOGO: "1"
+
+# NOTE: DOTNET_ROOT tells apphosts and tools (e.g. `func`, .NET global tools) where the runtime is, since it
+#       isn't in a default location. ~/.dotnet/tools is where `dotnet tool install -g` puts global tools.
+- name: Add .NET and Azure Functions Core Tools to the shell environment
+  ansible.builtin.blockinfile:
+    path: "{{ ansible_facts.env.HOME }}/.bashrc"
+    marker: "# {mark} ANSIBLE MANAGED BLOCK FOR DOTNET"
+    create: true
+    mode: "0644"
+    block: |
+      export DOTNET_ROOT="{{ install_dotnet_root }}"
+      for _lmc_dir in "{{ install_dotnet_func_root }}/current" "$DOTNET_ROOT/tools" "$DOTNET_ROOT"; do
+        case ":$PATH:" in *":$_lmc_dir:"*) ;; *) PATH="$_lmc_dir:$PATH" ;; esac
+      done
+      unset _lmc_dir
+      export PATH

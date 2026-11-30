@@ -1,0 +1,5 @@
+---
+# NOTE: HashiCorp names its builds by Go's OS and architecture names (linux/darwin, amd64/arm64), which differ
+#       from Ansible's (x86_64, aarch64/arm64).
+install_cloud_clis_terraform_os: "{{ 'darwin' if is_mac else 'linux' }}"
+install_cloud_clis_terraform_arch: "{{ {'x86_64': 'amd64', 'aarch64': 'arm64', 'arm64': 'arm64'}.get(ansible_facts.architecture, ansible_facts.architecture) }}"

@@ -1,0 +1,41 @@
+---
+# NOTE: The Azure CLI (`az`) is installed with pipx from PyPI (`azure-cli`, a supported install method) rather than
+#       Microsoft's apt repository or Homebrew, so pip's release-age gate applies (PIP_UPLOADED_PRIOR_TO, set by
+#       the playbook), and Linux and macOS install it the same way. Microsoft's apt repository also has no
+#       suite for some Ubuntu interim releases. `az upgrade` doesn't apply to a pip install; the playbook upgrades
+#       it instead. `az` goes into pipx's bin directory (~/.local/bin), which `pipx ensurepath` puts on PATH.
+# NOTE: Linux uses apt's /usr/bin/pipx, as install_base_packages does (see its NOTE on why not a newer pipx);
+#       macOS uses Homebrew's.
+- name: Set pipx executable fact
+  ansible.builtin.set_fact:
+    install_cloud_clis_pipx: >-
+      {{ ('/opt/homebrew/bin/pipx' if ansible_facts.architecture == 'arm64' else '/usr/local/bin/pipx')
+         if is_mac else '/usr/bin/pipx' }}
+
+- name: Ensure pipx binary directory is in PATH
+  ansible.builtin.command:
+    argv: ["{{ install_cloud_clis_pipx }}", ensurepath]
+  changed_when: false
+
+- name: Install the Azure CLI
+  ansible.builtin.command:
+    argv: ["{{ install_cloud_clis_pipx }}", install, azure-cli]
+  environment:
+    PATH: "{{ ansible_facts.env.HOME }}/.local/bin:{{ ansible_facts.env.PATH }}"
+  register: install_cloud_clis_az_install
+  changed_when: "'installed package' in install_cloud_clis_az_install.stdout"
+
+- name: Upgrade the Azure CLI
+  ansible.builtin.command:
+    argv: ["{{ install_cloud_clis_pipx }}", upgrade, azure-cli]
+  environment:
+    PATH: "{{ ansible_facts.env.HOME }}/.local/bin:{{ ansible_facts.env.PATH }}"
+  register: install_cloud_clis_az_upgrade
+  changed_when: "'upgraded package' in install_cloud_clis_az_upgrade.stdout"
+
+- name: Verify the Azure CLI runs
+  ansible.builtin.command:
+    argv: ["{{ ansible_facts.env.HOME }}/.local/bin/az", version, --output, none]
+  environment:
+    AZURE_CORE_COLLECT_TELEMETRY: "0"
+  changed_when: false
