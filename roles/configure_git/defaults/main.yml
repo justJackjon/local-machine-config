@@ -1,2 +1,7 @@
 configure_git_user_name: "Jackjon Butcher"
 configure_git_user_email: "jackjon@jjb.codes"
+
+# gpg-agent passphrase cache, in seconds: forgotten after this long without use (each signature resets it)...
+configure_git_gpg_agent_default_cache_ttl: 28800
+# ...and after this long regardless.
+configure_git_gpg_agent_max_cache_ttl: 43200

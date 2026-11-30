@@ -210,6 +210,7 @@ The playbook does **not** install WSL itself; it only configures a WSL distro wh
 ### `configure_git`
 - Manages SSH key (`ed25519` at `~/.ssh/ansible-managed/github/id_rsa`). Prompts for passphrase on creation.
 - Manages GPG key (RSA 4096). Prompts for passphrase on creation.
+- Sets `gpg-agent`'s passphrase cache in `~/.gnupg/gpg-agent.conf` (all platforms): `default-cache-ttl` 8 h (idle, reset on each use) and `max-cache-ttl` 12 h (`configure_git_gpg_agent_default_cache_ttl` / `_max_cache_ttl`), so signing needs one unlock per working day instead of one every 10 minutes. The passphrase is held only in the agent's memory; `gpgconf --kill gpg-agent` forgets it. Verified in WSL2 (`gpgconf --list-options gpg-agent` shows the new values; a re-run reports no change).
 - Registers public keys with GitHub via `gh ssh-key add` and `gh gpg-key add`.
 - Sets global `user.name` ("Jackjon Butcher"), `user.email` ("jackjon@jjb.codes"), `commit.gpgsign=true`, and signing key.
 - Switches git remote URL from HTTPS to SSH (`git@github.com:justjackjon/local-machine-config.git`).

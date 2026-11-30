@@ -38,6 +38,26 @@
     mode: "0600"
   notify: Restart gpg-agent
 
+# NOTE: gpg-agent forgets the passphrase after 10 minutes idle (default-cache-ttl 600) and 2 hours at most
+#       (max-cache-ttl 7200) by default, so every signed commit in a working session re-prompted. The cache
+#       times below mean one unlock per working day: an idle timer of configure_git_gpg_agent_default_cache_ttl,
+#       reset on each use, capped at configure_git_gpg_agent_max_cache_ttl. The passphrase stays in gpg-agent's
+#       memory only (never on disk), and `gpgconf --kill gpg-agent` forgets it immediately. Applies to every
+#       platform: on Windows, Git for Windows' gpg and MSYS2's gpg share ~/.gnupg.
+- name: Configure gpg-agent passphrase cache times
+  ansible.builtin.lineinfile:
+    path: ~/.gnupg/gpg-agent.conf
+    regexp: "^{{ item.key }}\\s"
+    line: "{{ item.key }} {{ item.value }}"
+    create: true
+    mode: "0600"
+  loop:
+    - { key: default-cache-ttl, value: "{{ configure_git_gpg_agent_default_cache_ttl }}" }
+    - { key: max-cache-ttl, value: "{{ configure_git_gpg_agent_max_cache_ttl }}" }
+  loop_control:
+    label: "{{ item.key }}"
+  notify: Restart gpg-agent
+
 - name: Prompt for GPG key passphrase
   ansible.builtin.pause:
     prompt: "Enter GPG key passphrase"
