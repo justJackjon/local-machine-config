@@ -38,6 +38,7 @@ local-machine-config/
 │       ├── backup_directory.yml         # Safe file/folder backup helper (.bak)
 │       ├── check_apt_sources.yml        # Runs apt-get update, fails with the broken repos and how to fix them
 │       ├── install_scoop_package.yml    # Robust Windows Scoop installer & soft-repair
+│       ├── install_scoop_packages.yml   # Installs a list of Scoop apps and updates the outdated ones
 │       ├── manage_ssh_config_entry.yml  # Idempotent ~/.ssh/config blockinfile manager
 │       ├── install_pnpm_global_packages.yml # Idempotent pnpm global installs/updates (all platforms)
 │       ├── install_node_lts_nvm_sh.yml  # Installs/upgrades Node.js LTS with nvm-sh, sets nvm's default
@@ -59,6 +60,8 @@ local-machine-config/
 │   ├── install_base_packages/# OS-specific package management (apt, brew, pacman, scoop)
 │   ├── install_browser/      # Google Chrome (amd64) or Firefox (arm64)
 │   ├── install_docker/       # Docker Engine (Linux/WSL2) and Docker Desktop (macOS)
+│   ├── install_cloud_clis/   # Terraform and the Azure CLI (az), all platforms
+│   ├── install_dotnet/       # .NET SDK channels, Azure Functions Core Tools (func), Aspire CLI, all platforms
 │   ├── install_lazyvim/      # Neovim, LazyVim starter, Cascadia Code Nerd Font, terminal fonts
 │   ├── install_spacevim/     # Deprecated (retained for backward compatibility)
 │   ├── install_wsl_gui/      # XFCE4 desktop + XRDP server in WSL2
@@ -81,6 +84,8 @@ local-machine-config/
 | **Terminal Font** | Cascadia Code NF (XFCE) | Cascadia Code NF (Terminal) | Cascadia Code NF (Mintty) | Host terminal / XFCE |
 | **Git / SSH / GPG** | `keychain` + `gh` + `gpg` | macOS Keychain + `gh` + `gpg` | Windows ssh-agent + `gh` + `gpg` | Inherited / agent |
 | **Container Runtime** | `docker-ce` (Docker Engine) | Docker Desktop | — (runs in WSL2) | `docker-ce` (Docker Engine) |
+| **.NET SDK + `func` + `aspire`** | `~/.dotnet` + release zip + dotnet tool | same as Linux | `scoop` (`versions`) + dotnet tool | same as Linux |
+| **Terraform + `az`** | HashiCorp zip + pipx | HashiCorp zip + pipx | `scoop` | HashiCorp zip + pipx |
 | **Desktop GUI** | Native desktop / XFCE | Native Aqua | Windows Desktop | XFCE4 via XRDP |
 
 ---
@@ -177,6 +182,20 @@ The playbook does **not** install WSL itself; it only configures a WSL distro wh
 - **Linux/WSL2:** Installs Docker Engine (`docker-ce`, `docker-ce-cli`, `containerd.io`, the Buildx and Compose plugins) from Docker's apt repository, enables and starts the `docker` service when systemd is available, and adds the current user to the `docker` group.
 - **macOS:** Installs Docker Desktop via the Homebrew cask. First launch and license acceptance remain manual.
 - **Windows:** Not installed — Docker runs inside WSL2 instead.
+
+### `install_dotnet`
+- **Linux/WSL2 and macOS:** installs each channel in `install_dotnet_channels` (default `["10.0"]`) side by side in `install_dotnet_root` (`~/.dotnet`, per-user, no sudo) from the SDK tarball listed in Microsoft's release metadata (`builds.dotnet.microsoft.com/dotnet/release-metadata/<channel>/releases.json`): the newest non-preview release whose `release-date` is before the cutoff's date, verified with its sha512. `dotnet-install.sh` isn't used: it's only published from a branch. Channels are installed oldest first, so the newest channel's `dotnet` host is the one left in place. An SDK older than one already installed for its channel is never installed. `install_dotnet_remove_old_versions` (default true) then removes older SDKs, runtimes, hostfxr, packs and templates of the listed channels; anything newer, or of an unlisted channel, is kept. On Debian, `libicu-dev` (which pulls in the current versioned ICU package .NET needs) and `unzip` are installed with apt.
+- **Azure Functions Core Tools (`func`, v4):** from the GitHub release zip (`resolve_github_release.yml`, digest-verified) into `install_dotnet_func_root/<version>`, with a `current` symlink (never moved to an older version), and older versions removed. The zip keeps no Unix modes, so every `func` and `gozip` in it (top level, `in-proc6`, `in-proc8`) is marked executable. .NET Aspire's `AddAzureFunctionsProject` runs `func` from PATH on the machine that runs the AppHost.
+- **Aspire CLI (`aspire`):** a .NET global tool (`Aspire.Cli`), not Aspire's install script (published from a branch). NuGet has no release-age setting, so the version is picked from NuGet's registration API (`published`, listed, non-prerelease) and passed to `dotnet tool update -g --version`, which also installs it; it only runs when the installed version is older. The same tasks run on Windows with Scoop's `dotnet.exe`; `install_base_packages` adds `%USERPROFILE%\.dotnet\tools` to the user PATH.
+- **Shell:** a `~/.bashrc` block sets `DOTNET_ROOT` and puts `~/.dotnet`, `~/.dotnet/tools` (`dotnet tool install -g`) and `func`'s `current` on PATH.
+- **Windows:** Scoop's `versions/dotnet<major>-sdk` for the newest listed channel only (each Scoop .NET SDK sets the user's `DOTNET_ROOT` and PATH to itself, so two would conflict), and `main/azure-functions-core-tools`, with the same upgrade-only update as `install_base_packages`. `install_base_packages` adds the `versions` bucket before the cutoff reset, so it is age-gated too.
+- **Verified** in WSL2 Ubuntu (Nov 2026) with a playbook without `become` (the apt packages were already present): a fresh install of 10.0.404 and `func` 4.16.1 (the cooldown skipped 4.17.0), then a re-run with no changes; a 30-day-cooldown run installing 10.0.403 next to it, followed by a normal run that removed 10.0.403 and the 10.0.14 runtime, hostfxr, packs and templates; with the newer SDK and `func` present, the 30-day run then changed nothing (no downgrade). `dotnet` and `func` resolve in a new shell. Later (Nov 30): `func` upgraded 4.16.1 → 4.17.0 once it cleared the cooldown (4.16.1 removed), and the Aspire CLI installed (17.0.0), with a re-run reporting no changes. macOS uses the same tasks *by analogy* (`osx-<arch>` assets); the Windows tasks are applied *by reading the code* and haven't been run yet.
+
+### `install_cloud_clis`
+- **Terraform (Linux/WSL2 and macOS):** from HashiCorp's release zip (`api.releases.hashicorp.com/v1/releases/terraform`: non-prerelease, `supported`, `timestamp_created` before the cutoff; the newest by **version**, since patches of the previous minor ship after a newer minor), verified against the release's `SHA256SUMS` (`get_url`'s `checksum: sha256:<url>`). Installed into `install_cloud_clis_terraform_root/<version>` (`~/.local/share/terraform`) with a `current` symlink that a `~/.bashrc` block puts on PATH; never moved to an older version, and older versions removed.
+- **Azure CLI (Linux/WSL2 and macOS):** `pipx install` + `pipx upgrade` of `azure-cli` from PyPI, so pip's cooldown applies, with apt's `/usr/bin/pipx` on Linux (as `install_base_packages`) and Homebrew's on macOS. Microsoft's apt repository isn't used: it has no gate, and no suite for some Ubuntu interim releases. `az upgrade` doesn't apply to a pip install.
+- **Windows:** Scoop's `terraform` and `azure-cli`, through `common/tasks/install_scoop_packages.yml`.
+- **Verified** in WSL2 Ubuntu 26.04 (Nov 30, 2026) with a playbook without `become`: Terraform 1.17.2 and azure-cli 2.93.0 installed, a re-run reported no changes, and both resolve in a new shell. macOS *by analogy*; Windows *by reading the code*.
 
 ### `install_lazyvim`
 - Installs the newest Neovim release older than the supply-chain cutoff (Linux; Homebrew on macOS, Scoop on Windows).

@@ -71,7 +71,7 @@ You can also pass extra arguments to the `ansible-playbook` command, such as `--
 
 This repository installs a lot of third-party software, so it limits how much a single malicious or broken release can reach:
 
-- **Release-age cooldown:** packages and releases are installed only once they are at least **7 days** old, giving the community time to find and pull a bad release. This covers pip, pipx, npm, pnpm (including `pnpm self-update`), Ansible and its collections, Node.js LTS, Scoop apps (their buckets are held at the cutoff), GitHub release downloads (Neovim, lazygit, fzf, Starship, nvm-windows) and the Alacritty crate. Re-running the playbook upgrades these to the newest version that is old enough, and never downgrades something newer that is already installed. To take an urgent fix sooner, override it for one run:
+- **Release-age cooldown:** packages and releases are installed only once they are at least **7 days** old, giving the community time to find and pull a bad release. This covers pip, pipx, npm, pnpm (including `pnpm self-update`), Ansible and its collections, Node.js LTS, the .NET SDK (Microsoft's release metadata), Scoop apps (their buckets are held at the cutoff), GitHub release downloads (Neovim, lazygit, fzf, Starship, nvm-windows, Azure Functions Core Tools), Terraform (HashiCorp's releases API), the Aspire CLI (NuGet's publish dates) and the Alacritty crate. Re-running the playbook upgrades these to the newest version that is old enough, and never downgrades something newer that is already installed. To take an urgent fix sooner, override it for one run:
 
   ```bash
   ./run-playbook.sh -e supply_chain_min_release_age_days=0
@@ -102,6 +102,7 @@ After the main playbook has finished, you will need to start a new shell session
 - **Keyboard Customization:** Configures custom keyboard mappings and workspace switching shortcuts.
 - **Browser Installation:** Installs a web browser (Chrome or Firefox).
 - **Docker Installation:** Installs Docker Engine on Linux/WSL2 and Docker Desktop on macOS (Docker runs inside WSL2 on Windows hosts).
+- **.NET & Cloud CLIs:** Installs the .NET SDK, Azure Functions Core Tools (`func`), the Aspire CLI, Terraform and the Azure CLI on Linux/WSL2, macOS and Windows.
 - **Neovim & LazyVim Setup:** Automates the installation and configuration of Neovim with the LazyVim distribution, including a Nerd Font.
 - **Kinto.sh Integration:** Installs and configures Kinto.sh for improved keyboard experience on Linux.
 - **WSL GUI Setup:** Automates the installation and configuration of XFCE and XRDP for a graphical desktop environment within WSL.
@@ -139,6 +140,16 @@ This repository is structured into several Ansible roles, each responsible for a
   - Installs Docker Desktop via the Homebrew cask on macOS.
   - Does not install anything on Windows — Docker runs inside WSL2 instead.
 
+- **`install_dotnet/`**:
+  - Installs the .NET SDK channels listed in `install_dotnet_channels` (default `10.0`) side by side in `~/.dotnet` on Linux/WSL2 and macOS, from Microsoft's release tarballs (age-gated and checksum-verified), and removes older patches of those channels (`install_dotnet_remove_old_versions`).
+  - Installs Azure Functions Core Tools (`func`, v4) from its GitHub release into `~/.local/share/azure-functions-core-tools`.
+  - Installs the Aspire CLI (`aspire`) as a .NET global tool, at the newest version older than the cooldown.
+  - Adds `DOTNET_ROOT`, `~/.dotnet`, `~/.dotnet/tools` and `func` to the shell environment (`~/.bashrc`).
+  - On Windows, installs both with Scoop (`versions/dotnet<major>-sdk` and `azure-functions-core-tools`).
+
+- **`install_cloud_clis/`**:
+  - Installs Terraform (HashiCorp release zip, age-gated and checksum-verified) into `~/.local/share/terraform` and the Azure CLI (`az`, via pipx) on Linux/WSL2 and macOS; both via Scoop on Windows.
+
 - **`install_lazyvim/`**:
   - Installs Neovim.
   - Clones and sets up [LazyVim](https://www.lazyvim.org/) (a Neovim distribution).
@@ -164,6 +175,8 @@ The playbooks in this repository will install and configure the following softwa
 - **Nerd Fonts** (Cascadia Code)
 - **Google Chrome** or **Mozilla Firefox** (depending on OS/architecture)
 - **Docker Engine** (Linux/WSL2) or **Docker Desktop** (macOS)
+- **.NET SDK**, **Azure Functions Core Tools** (`func`) and the **Aspire CLI**
+- **Terraform** and the **Azure CLI** (`az`)
 - **XFCE** (Xfce Desktop Environment)
 - **XRDP** (X.Org RDP server)
 - **Kinto.sh** (Linux only)
