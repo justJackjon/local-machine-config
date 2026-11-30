@@ -1,0 +1,146 @@
+---
+# NOTE: Terraform is installed from HashiCorp's release zip into a versioned directory under
+#       install_cloud_clis_terraform_root, with a `current` symlink that ~/.bashrc puts on PATH, rather than from
+#       HashiCorp's apt repository or Homebrew (no release-age gate). HashiCorp's releases API dates each release,
+#       and the zip is verified against the release's SHA256SUMS file.
+- name: List Terraform releases
+  ansible.builtin.uri:
+    url: https://api.releases.hashicorp.com/v1/releases/terraform?limit=20
+    return_content: true
+  register: install_cloud_clis_terraform_releases
+
+# NOTE: HashiCorp publishes patch releases of the previous minor after a newer minor (e.g. 1.16.7 after 1.17.0),
+#       so the newest release is chosen by version, not by date.
+- name: Select the newest Terraform release older than the supply-chain cutoff
+  ansible.builtin.set_fact:
+    install_cloud_clis_terraform_version: >-
+      {{ install_cloud_clis_terraform_releases.json
+         | rejectattr('is_prerelease')
+         | selectattr('status.state', 'eq', 'supported')
+         | selectattr('timestamp_created', 'lt', supply_chain_release_cutoff)
+         | map(attribute='version') | community.general.version_sort | last | default('') }}
+
+- name: Fail if no Terraform release is old enough
+  ansible.builtin.assert:
+    that: install_cloud_clis_terraform_version != ''
+    fail_msg: >-
+      No Terraform release among the latest 20 is at least {{ supply_chain_min_release_age_days | default(7) }} days
+      old. Pass -e supply_chain_min_release_age_days=0 to install the newest release anyway.
+    quiet: true
+
+- name: Set Terraform release facts
+  ansible.builtin.set_fact:
+    install_cloud_clis_terraform_release: >-
+      {{ install_cloud_clis_terraform_releases.json | selectattr('version', 'eq', install_cloud_clis_terraform_version) | first }}
+
+- name: Set Terraform build fact
+  ansible.builtin.set_fact:
+    install_cloud_clis_terraform_build: >-
+      {{ install_cloud_clis_terraform_release.builds
+         | selectattr('os', 'eq', install_cloud_clis_terraform_os)
+         | selectattr('arch', 'eq', install_cloud_clis_terraform_arch)
+         | first | default({}) }}
+
+- name: Fail if the Terraform release has no build for this platform
+  ansible.builtin.assert:
+    that: install_cloud_clis_terraform_build.url is defined
+    fail_msg: >-
+      Terraform {{ install_cloud_clis_terraform_version }} has no
+      {{ install_cloud_clis_terraform_os }}_{{ install_cloud_clis_terraform_arch }} build.
+    quiet: true
+
+- name: Check the current Terraform version
+  ansible.builtin.stat:
+    path: "{{ install_cloud_clis_terraform_root }}/current"
+  register: install_cloud_clis_terraform_current
+
+# NOTE: Never downgrade: if `current` already points at a newer version (e.g. one installed with the cooldown
+#       overridden), keep it.
+- name: Choose the Terraform version to use
+  ansible.builtin.set_fact:
+    install_cloud_clis_terraform_target: >-
+      {{ install_cloud_clis_terraform_current.stat.lnk_source | basename
+         if (install_cloud_clis_terraform_current.stat.islnk | default(false)
+             and (install_cloud_clis_terraform_current.stat.lnk_source | basename)
+                 is version(install_cloud_clis_terraform_version, '>', strict=false))
+         else install_cloud_clis_terraform_version }}
+
+- name: Check for installed Terraform {{ install_cloud_clis_terraform_target }}
+  ansible.builtin.stat:
+    path: "{{ install_cloud_clis_terraform_root }}/{{ install_cloud_clis_terraform_target }}/terraform"
+  register: install_cloud_clis_terraform_stat
+
+- name: Install Terraform {{ install_cloud_clis_terraform_version }}
+  when: not install_cloud_clis_terraform_stat.stat.exists
+  vars:
+    install_cloud_clis_terraform_archive: "/tmp/terraform-{{ install_cloud_clis_terraform_version }}-{{ ansible_facts.user_id }}.zip"
+    install_cloud_clis_terraform_dir: "{{ install_cloud_clis_terraform_root }}/{{ install_cloud_clis_terraform_version }}"
+  block:
+    # NOTE: get_url reads the zip's line from the release's SHA256SUMS file.
+    - name: Download Terraform {{ install_cloud_clis_terraform_version }}
+      ansible.builtin.get_url:
+        url: "{{ install_cloud_clis_terraform_build.url }}"
+        dest: "{{ install_cloud_clis_terraform_archive }}"
+        checksum: "sha256:{{ install_cloud_clis_terraform_release.url_shasums }}"
+        mode: "0644"
+
+    - name: Create the directory for Terraform {{ install_cloud_clis_terraform_version }}
+      ansible.builtin.file:
+        path: "{{ install_cloud_clis_terraform_dir }}"
+        state: directory
+        mode: "0755"
+
+    - name: Extract Terraform {{ install_cloud_clis_terraform_version }}
+      ansible.builtin.unarchive:
+        src: "{{ install_cloud_clis_terraform_archive }}"
+        dest: "{{ install_cloud_clis_terraform_dir }}"
+        remote_src: true
+
+    - name: Mark Terraform as executable
+      ansible.builtin.file:
+        path: "{{ install_cloud_clis_terraform_dir }}/terraform"
+        mode: "0755"
+
+  always:
+    - name: Remove the Terraform download
+      ansible.builtin.file:
+        path: "{{ install_cloud_clis_terraform_archive }}"
+        state: absent
+
+- name: Point Terraform's current version at {{ install_cloud_clis_terraform_target }}
+  ansible.builtin.file:
+    src: "{{ install_cloud_clis_terraform_root }}/{{ install_cloud_clis_terraform_target }}"
+    dest: "{{ install_cloud_clis_terraform_root }}/current"
+    state: link
+
+- name: Find older Terraform versions
+  ansible.builtin.find:
+    paths: "{{ install_cloud_clis_terraform_root }}"
+    file_type: directory
+    use_regex: true
+    patterns: '^[0-9]+(\.[0-9]+)+$'
+  register: install_cloud_clis_terraform_installed
+
+- name: Remove older Terraform versions
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop: >-
+    {{ install_cloud_clis_terraform_installed.files | map(attribute='path')
+       | reject('eq', install_cloud_clis_terraform_root ~ '/' ~ install_cloud_clis_terraform_target) | list }}
+
+- name: Verify Terraform runs
+  ansible.builtin.command:
+    argv: ["{{ install_cloud_clis_terraform_root }}/current/terraform", version]
+  environment:
+    CHECKPOINT_DISABLE: "1"
+  changed_when: false
+
+- name: Add Terraform to the shell environment
+  ansible.builtin.blockinfile:
+    path: "{{ ansible_facts.env.HOME }}/.bashrc"
+    marker: "# {mark} ANSIBLE MANAGED BLOCK FOR TERRAFORM"
+    create: true
+    mode: "0644"
+    block: |
+      case ":$PATH:" in *":{{ install_cloud_clis_terraform_root }}/current:"*) ;; *) export PATH="{{ install_cloud_clis_terraform_root }}/current:$PATH" ;; esac

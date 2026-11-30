@@ -1,0 +1,71 @@
+---
+# Installs or upgrades the Aspire CLI (`aspire`, NuGet package Aspire.Cli) as a .NET global tool.
+# Inputs:
+#   install_dotnet_executable       - path to the dotnet executable
+#   install_dotnet_tool_environment - environment for dotnet (DOTNET_ROOT, ...)
+#
+# NOTE: A .NET global tool rather than Aspire's install script (aspire.dev/install.sh), which is published from a
+#       branch and installs whatever was built last. NuGet has no release-age setting, so the version is chosen
+#       here from NuGet's registration API (each version's `published` date) and passed to `--version`. The .NET
+#       SDK verifies NuGet's package signature on install.
+# NOTE: The CLI runs AppHosts built against older Aspire versions (e.g. Aspire.AppHost.Sdk 13.x), so it doesn't
+#       need to match a project's Aspire version.
+- name: List Aspire CLI versions on NuGet
+  ansible.builtin.uri:
+    url: https://api.nuget.org/v3/registration5-gz-semver2/aspire.cli/index.json
+    return_content: true
+  register: install_dotnet_aspire_index
+
+# NOTE: NuGet inlines a package's versions in the index only for short histories; longer ones are split into
+#       pages that must be fetched separately.
+- name: Fetch Aspire CLI version pages that aren't inlined
+  ansible.builtin.uri:
+    url: "{{ item['@id'] }}"
+    return_content: true
+  loop: "{{ install_dotnet_aspire_index.json['items'] | rejectattr('items', 'defined') | list }}"
+  loop_control:
+    label: "{{ item.lower }} - {{ item.upper }}"
+  register: install_dotnet_aspire_pages
+
+- name: Select the newest Aspire CLI release older than the supply-chain cutoff
+  ansible.builtin.set_fact:
+    install_dotnet_aspire_version: >-
+      {{ ((install_dotnet_aspire_index.json['items'] | selectattr('items', 'defined') | map(attribute='items') | flatten)
+          + (install_dotnet_aspire_pages.results | map(attribute='json') | map(attribute='items') | flatten))
+         | map(attribute='catalogEntry')
+         | selectattr('listed', 'defined') | selectattr('listed')
+         | rejectattr('version', 'search', '-')
+         | selectattr('published', 'lt', supply_chain_release_cutoff)
+         | map(attribute='version') | community.general.version_sort | last | default('') }}
+
+- name: Fail if no Aspire CLI release is old enough
+  ansible.builtin.assert:
+    that: install_dotnet_aspire_version != ''
+    fail_msg: >-
+      No Aspire CLI release is at least {{ supply_chain_min_release_age_days | default(7) }} days old. Pass
+      -e supply_chain_min_release_age_days=0 to install the newest release anyway.
+    quiet: true
+
+- name: List installed .NET global tools
+  ansible.builtin.command:
+    argv: ["{{ install_dotnet_executable }}", tool, list, --global]
+  environment: "{{ install_dotnet_tool_environment }}"
+  register: install_dotnet_global_tools
+  changed_when: false
+
+- name: Set the installed Aspire CLI version fact
+  ansible.builtin.set_fact:
+    install_dotnet_aspire_installed: >-
+      {{ install_dotnet_global_tools.stdout_lines | select('match', '(?i)^aspire\.cli\s') | map('split') | map(attribute=1)
+         | first | default('') }}
+
+# NOTE: `dotnet tool update` installs the tool if it's missing. It's only run when the installed version is older
+#       (or absent), so a newer one (e.g. installed with the cooldown overridden) is never downgraded.
+- name: Install or upgrade the Aspire CLI to {{ install_dotnet_aspire_version }}
+  when: >-
+    install_dotnet_aspire_installed == ''
+    or install_dotnet_aspire_installed is version(install_dotnet_aspire_version, '<', strict=false)
+  ansible.builtin.command:
+    argv: ["{{ install_dotnet_executable }}", tool, update, --global, Aspire.Cli, --version, "{{ install_dotnet_aspire_version }}"]
+  environment: "{{ install_dotnet_tool_environment }}"
+  changed_when: true

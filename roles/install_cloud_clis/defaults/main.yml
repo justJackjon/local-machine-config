@@ -1,0 +1,3 @@
+---
+# Install location of Terraform on Linux and macOS (per-user, no sudo; added to PATH in ~/.bashrc).
+install_cloud_clis_terraform_root: "{{ ansible_facts.env.HOME }}/.local/share/terraform"

@@ -1,0 +1,42 @@
+---
+# NOTE: On Windows both come from Scoop, like the other native Windows CLIs, so they get Scoop's supply-chain
+#       cooldown (install_base_packages resets every bucket to its last commit before the cutoff) and the same
+#       upgrade-only updates. The SDK comes from the `versions` bucket's `dotnet<major>-sdk` manifest, not
+#       `main/dotnet-sdk`, which always follows the newest .NET release (an STS release is as likely as an
+#       LTS one).
+# NOTE: Only the newest channel in install_dotnet_channels is installed on Windows. Each Scoop .NET SDK is a
+#       separate install that sets the user's DOTNET_ROOT and PATH to itself, so two would fight over them,
+#       rather than sharing one root as on Linux and macOS. A newer SDK builds projects targeting older .NET
+#       versions, so this only matters for a project that pins an older SDK in global.json.
+- name: Set .NET Scoop package facts
+  ansible.builtin.set_fact:
+    install_dotnet_scoop_sdk: "dotnet{{ (install_dotnet_channels | community.general.version_sort | last).split('.') | first }}-sdk"
+
+- name: Warn that only one .NET SDK channel is installed on Windows
+  when: install_dotnet_channels | length > 1
+  ansible.builtin.debug:
+    msg: >-
+      install_dotnet_channels lists {{ install_dotnet_channels | join(', ') }}, but only
+      {{ install_dotnet_scoop_sdk }} is installed on Windows (see the NOTE in install_dotnet/tasks/windows.yml).
+
+- name: Install the .NET SDK and Azure Functions Core Tools via Scoop
+  ansible.builtin.include_tasks: ../../../common/tasks/install_scoop_packages.yml
+  vars:
+    scoop_packages:
+      - name: "{{ install_dotnet_scoop_sdk }}"
+        # NOTE: The .NET SDK manifests use env_add_path instead of a Scoop shim (`dotnet` must run from its own
+        #       directory to find its SDKs), so `scoop which dotnet` can't verify it.
+        skip_which_check: true
+      - name: azure-functions-core-tools
+        executable_name: func
+
+# NOTE: `dotnet tool install -g` puts the Aspire CLI in %USERPROFILE%\.dotnet\tools, which install_base_packages
+#       adds to the user PATH. The SDK's own path comes from Scoop's env_add_path, which this run's environment
+#       doesn't have yet, so dotnet is called by absolute path.
+- name: Install the Aspire CLI
+  ansible.builtin.include_tasks: install_aspire_cli.yml
+  vars:
+    install_dotnet_executable: "{{ install_scoop_packages_scoop_executable_path | dirname | dirname }}/apps/{{ install_dotnet_scoop_sdk }}/current/dotnet.exe"
+    install_dotnet_tool_environment:
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+      DOTNET_NOLOGO: "1"

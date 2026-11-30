@@ -1,0 +1,5 @@
+---
+# NOTE: .NET and Azure Functions Core Tools name their downloads by .NET runtime identifier (RID), e.g.
+#       linux-x64 or osx-arm64, which differs from Ansible's architecture names (x86_64, aarch64/arm64).
+install_dotnet_rid_arch: "{{ {'x86_64': 'x64', 'aarch64': 'arm64', 'arm64': 'arm64'}.get(ansible_facts.architecture, ansible_facts.architecture) }}"
+install_dotnet_rid: "{{ 'osx' if is_mac else 'linux' }}-{{ install_dotnet_rid_arch }}"

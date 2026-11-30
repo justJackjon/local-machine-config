@@ -1,0 +1,19 @@
+---
+# .NET SDK channels (major.minor) to install side by side. Each is upgraded to its newest SDK release older
+# than the supply-chain cutoff on every run. On Windows (Scoop), only the newest channel listed is installed;
+# see the NOTE in tasks/windows.yml.
+install_dotnet_channels:
+  - "10.0"
+
+# Remove older SDKs, runtimes and packs of the channels above after installing their newest release (Linux and
+# macOS). Versions newer than the one the playbook installs, and every version of an unlisted channel, are
+# never touched. Set to false to keep them, e.g. for a project that pins an older SDK patch in global.json.
+install_dotnet_remove_old_versions: true
+
+# Install locations on Linux and macOS (per-user, no sudo; added to PATH in ~/.bashrc).
+install_dotnet_root: "{{ ansible_facts.env.HOME }}/.dotnet"
+install_dotnet_func_root: "{{ ansible_facts.env.HOME }}/.local/share/azure-functions-core-tools"
+
+# Azure Functions Core Tools release tags to consider. v4 is the version Azure Functions (and .NET Aspire's
+# Azure Functions integration) currently targets; v5 is in preview.
+install_dotnet_func_tag_regex: '^4(\.[0-9]+)+$'

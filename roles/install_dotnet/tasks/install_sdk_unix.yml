@@ -1,0 +1,50 @@
+---
+# Installs one .NET SDK release into install_dotnet_root.
+# Input: install_dotnet_sdk - {channel, sdk, runtime, file: {url, hash}} from unix.yml.
+- name: Check for installed .NET SDK {{ install_dotnet_sdk.sdk }}
+  ansible.builtin.stat:
+    path: "{{ install_dotnet_root }}/sdk/{{ install_dotnet_sdk.sdk }}/dotnet.dll"
+  register: install_dotnet_sdk_stat
+
+# NOTE: Never install an older SDK next to a newer one of the same channel (e.g. one installed with the cooldown
+#       overridden): it would only take up space, and its tarball's older `dotnet` host would replace the newer one.
+- name: Check for a newer installed SDK of .NET {{ install_dotnet_sdk.channel }}
+  ansible.builtin.set_fact:
+    install_dotnet_sdk_newer_installed: >-
+      {{ install_dotnet_existing_sdks.files | map(attribute='path') | map('basename')
+         | select('match', (install_dotnet_sdk.channel | regex_escape) ~ '\.')
+         | select('version', install_dotnet_sdk.sdk, '>', strict=false)
+         | list | length > 0 }}
+
+- name: Install .NET SDK {{ install_dotnet_sdk.sdk }}
+  when:
+    - not install_dotnet_sdk_stat.stat.exists
+    - not install_dotnet_sdk_newer_installed
+  vars:
+    install_dotnet_sdk_archive: "/tmp/dotnet-sdk-{{ install_dotnet_sdk.sdk }}-{{ ansible_facts.user_id }}.tar.gz"
+  block:
+    - name: Ensure the .NET install directory exists
+      ansible.builtin.file:
+        path: "{{ install_dotnet_root }}"
+        state: directory
+        mode: "0755"
+
+    - name: Download .NET SDK {{ install_dotnet_sdk.sdk }}
+      ansible.builtin.get_url:
+        url: "{{ install_dotnet_sdk.file.url }}"
+        dest: "{{ install_dotnet_sdk_archive }}"
+        checksum: "sha512:{{ install_dotnet_sdk.file.hash }}"
+        mode: "0644"
+
+    # NOTE: tar rather than ansible.builtin.unarchive: unarchive needs GNU tar, which macOS doesn't have
+    #       (bsdtar). Both extract the tarball the same way.
+    - name: Extract .NET SDK {{ install_dotnet_sdk.sdk }}
+      ansible.builtin.command:
+        argv: [tar, -xzf, "{{ install_dotnet_sdk_archive }}", -C, "{{ install_dotnet_root }}"]
+      changed_when: true
+
+  always:
+    - name: Remove the .NET SDK download
+      ansible.builtin.file:
+        path: "{{ install_dotnet_sdk_archive }}"
+        state: absent

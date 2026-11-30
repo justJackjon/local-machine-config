@@ -1,0 +1,20 @@
+---
+- name: Install Terraform on Linux and macOS
+  ansible.builtin.include_tasks: terraform_unix.yml
+  when: is_debian_family or is_mac
+
+- name: Install the Azure CLI on Linux and macOS
+  ansible.builtin.include_tasks: azure_cli_unix.yml
+  when: is_debian_family or is_mac
+
+# NOTE: On Windows both come from Scoop's main bucket, with Scoop's supply-chain cooldown and upgrade-only updates
+#       (see common/tasks/install_scoop_packages.yml).
+- name: Install Terraform and the Azure CLI via Scoop
+  ansible.builtin.include_tasks: ../../../common/tasks/install_scoop_packages.yml
+  when: is_windows
+  vars:
+    scoop_packages:
+      - name: terraform
+        executable_name: terraform
+      - name: azure-cli
+        executable_name: az

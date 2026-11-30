@@ -86,6 +86,9 @@
         - main
         - extras
         - nerd-fonts
+        # NOTE: Provides the per-major .NET SDK manifests (dotnet10-sdk, ...) that install_dotnet installs. Added
+        #       here so the cutoff reset below age-gates it with the others.
+        - versions
       register: scoop_bucket_add
       failed_when:
         - scoop_bucket_add.rc != 0
@@ -431,6 +434,8 @@
     #       CLIs such as 'rafter' and 'tree-sitter' are on PATH, as are the bin directories of the Claude Code
     #       ('%USERPROFILE%\.local\bin') and agy ('%LOCALAPPDATA%\agy\bin') CLIs installed by configure_mcp_servers,
     #       whose official installers do not add them.
+    #       '%USERPROFILE%\.dotnet\tools' is where `dotnet tool install -g` puts .NET global tools (the Aspire CLI,
+    #       installed by install_dotnet); Scoop's .NET SDK doesn't add it.
     # NOTE: expand_argument_vars must be false for any command task that embeds PowerShell. Otherwise the
     #       command module expands '$NAME' environment variables in the arguments, and PowerShell's pipeline
     #       variable '$_' is replaced with bash's '$_' (the last command run, e.g. /usr/bin/python3.14). That
@@ -450,7 +455,8 @@
             (Join-Path $env:LOCALAPPDATA 'Author Software\nvm\.nodejs'),
             (Join-Path $env:LOCALAPPDATA 'pnpm'),
             (Join-Path $env:USERPROFILE '.local\bin'),
-            (Join-Path $env:LOCALAPPDATA 'agy\bin'));
+            (Join-Path $env:LOCALAPPDATA 'agy\bin'),
+            (Join-Path $env:USERPROFILE '.dotnet\tools'));
           $original = @($current -split ';' | Where-Object { $_ });
           $entries = @($original | Where-Object { $_ -ine $stale });
           if ($entries.Count -lt ($original.Count - 1)) { throw ('Refusing to update PATH: filter would drop ' + ($original.Count - $entries.Count) + ' entries') };

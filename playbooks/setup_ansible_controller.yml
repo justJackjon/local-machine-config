@@ -65,6 +65,12 @@
       when: not is_windows
       tags: install_docker
 
+    - role: install_dotnet
+      tags: install_dotnet
+
+    - role: install_cloud_clis
+      tags: install_cloud_clis
+
     - role: configure_system
       when: ansible_facts.os_family == 'Debian'
 
